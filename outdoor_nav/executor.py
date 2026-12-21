@@ -30,6 +30,7 @@ from unique_identifier_msgs.msg import UUID
 from .http import ApiError, serve
 from .core.guidance import RouteGuidance, arrived_at_checkpoint, leg_goal_tolerance
 from .core.ranger_planning import plan_segments
+from .core.ranger_turn import TurnWatch
 from .core.rolling_goal import candidates as rolling_candidates, stops_before_guide
 from .core.tasks import TaskStore, TERMINAL, ProgressBudget
 from rclpy.parameter import Parameter
@@ -392,7 +393,8 @@ class Executor(Node):
         # A Nav2/velocity-smoother command below this dead-band is dropped,
         # rather than lifted by the watchdog.  Corner alignment uses its own
         # override and must not be filtered here.
-        if override is None:
+        # Ranger filters once in the watchdog where scan clearance is available.
+        if override is None and not getattr(self, "runtime", {}).get("ranger_segments"):
             deadband = self.config.get("nav2_angular_deadband_rps", 0.0)
             if deadband > 0.0 and abs(command.angular.z) < deadband:
                 filtered = Twist()
@@ -769,6 +771,8 @@ class Executor(Node):
                 checkpoint_tolerance=self.config.get('gait_boundary_tolerance_m',.25),
                 turn_degrees=self.config.get('corner_turn_degrees',55.),
                 turn_support_m=self.config.get('corner_support_m',.8),
+                horizon=self.config.get("planning_horizon_m", 6.),
+                spacing=self.config.get("station_spacing_m", 4.),
                 segmented=self.runtime.get('ranger_segments', False) and not state.get('intervals'))
             self.turn_guidance = guidance
             self.handled_route_revision = 0
@@ -785,6 +789,7 @@ class Executor(Node):
             blocked_since, recovery_reset = None, False
             sent_window = None
             last_plan, last_send = -math.inf, -math.inf
+            turn_watch = TurnWatch()
             policy = self.config if self.hardware else {}
             budget = ProgressBudget(
                 planner_patience_s=policy.get("planner_patience_s", 0.0),
@@ -928,7 +933,16 @@ class Executor(Node):
                         raise RuntimeError(
                             "Controller could not make progress on this road"
                         )
-                if not current_points or guidance_changed or now - last_plan >= 1.0:
+                stalled = False
+                if guidance.segmented:
+                    stamp = time.monotonic()
+                    guard = self.guard
+                    tracking = (controller_id == "FollowPath" and current_points
+                                and not guidance_changed and not self.stopping
+                                and stamp - self.guard_at < self.config["command_timeout_s"]
+                                and not guard.get("blocked_reasons"))
+                    stalled = turn_watch.update(stamp, position, guard.get("output"), tracking)
+                if stalled or not current_points or guidance_changed or now - last_plan >= 1.0:
                     last_plan = now
                     path = await self.guided_path(guidance, window, position, task_id)
                     points = (
@@ -984,7 +998,7 @@ class Executor(Node):
                         else None
                     )
                     if (
-                        not guidance_changed
+                        not guidance_changed and not stalled
                         and current_points
                         and follow_result
                         and not follow_result.done()
@@ -1003,6 +1017,7 @@ class Executor(Node):
                     lateral_m = lateral_difference(points, current_points) if current_points else None
                     trigger = (
                         "obstacle" if obstruction is not None else
+                        "turn_stall" if stalled else
                         "recovery" if recovery_reset else
                         "guidance" if guidance_changed else
                         "periodic"
@@ -1038,6 +1053,7 @@ class Executor(Node):
                     follow_result = follower.get_result_async()
                     follow_results[pending] = follow_result
                     current_points, last_send = points, now
+                    turn_watch = TurnWatch()
                     sent_window = window
                     revision = (
                         self.tasks.snapshot(task_id, include_paths=False)[
