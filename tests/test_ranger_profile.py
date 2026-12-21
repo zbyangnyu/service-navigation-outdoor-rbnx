@@ -40,6 +40,8 @@ def test_ranger_uses_smoother_history_and_external_feedback():
     assert follow["trajectory_generator_name"] == "outdoor_dwb_critics::DelayTrajectoryGenerator"
     assert follow["steering_command_history_topic"] == "/navigation/controller_command"
     assert follow["StraightPreview.class"] == "outdoor_dwb_critics::StraightPreviewCritic"
+    assert follow["StraightPreview.dynamic_angle"] is True
+    assert runtime["policy"]["station_spacing_m"] == 2.0
     assert {"BaseObstacle", "StraightPreview"} <= set(follow["critics"])
     assert (follow["vx_samples"], follow["vtheta_samples"], follow["sim_time"]) == (12, 120, 3.0)
 

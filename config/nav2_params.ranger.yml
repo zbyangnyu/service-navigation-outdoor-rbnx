@@ -73,6 +73,7 @@ controller_server:
       StraightPreview.scale: 0.75
       StraightPreview.prediction_fade_curvature_per_m: 0.15
       StraightPreview.lookahead_m: 1.8
+      StraightPreview.dynamic_angle: true
       StraightPreview.october_tracking: true
       StraightPreview.corridor_half_width_m: 0.85
       StraightPreview.angular_velocity_weight: 0.25
